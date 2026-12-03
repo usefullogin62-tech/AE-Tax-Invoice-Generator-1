@@ -188,7 +188,7 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
   const subDivisionRaw = pick(/in\s+([A-Za-z0-9 .&-]+?)\s*O&M\s*S\/DN/i);
   const sectionField = pick(/Section\s*Name\s*:\s*(.+?)(?=\s+Sub\s*division\s*:|$)/im);
   const subDivisionField = pick(
-    /Sub\s*division\s*:\s*(.+?)(?=\s+(?:Section|Capacity|Voltage|Phase|$))/im,
+    /Sub\s*division\s*:\s*(.+?)(?=\s+(?:Section|Capacity|Voltage|Phase)|$)/im,
   );
   const division = pick(/([A-Z][A-Z .&-]+)\s+DIVISION/);
   const vendorName = pick(/To,\s*\n?([^\n(]+)/) || pick(/^([A-Za-z][\w .&-]+)\s*\(\d+\)/m);
@@ -365,6 +365,16 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
       continue;
     }
 
+    // Wrapped continuation of the description cell (must run before splitStart so
+    // wrapped lines starting with numbers like "4 WAY" or "315 kVA" don't hijack).
+    if (current) {
+      const extra = descriptionFromChunks(line.chunks, boundaryX);
+      if (extra && !JUNK_CONTINUATION.test(extra) && !/^\d+$/.test(extra)) {
+        current.description = `${current.description} ${extra}`.replace(/\s+/g, " ").trim();
+      }
+      continue;
+    }
+
     // Start of a split row: standalone serial or "SrNo Description..." without trailing numbers.
     if (/^\d{1,3}$/.test(t)) {
       pendingSr = Number(t);
@@ -373,7 +383,6 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
     const splitStart = t.match(/^(\d{1,3})\s+(.+)$/);
     if (splitStart && !JUNK_CONTINUATION.test(t)) {
       pendingSr = null;
-      current = null;
       pendingItem = {
         id: crypto.randomUUID(),
         srNo: Number(splitStart[1] ?? "0"),
@@ -385,14 +394,6 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
         amount: 0,
       };
       continue;
-    }
-
-    // Wrapped continuation of the description cell.
-    if (current) {
-      const extra = descriptionFromChunks(line.chunks, boundaryX);
-      if (extra && !JUNK_CONTINUATION.test(extra) && !/^\d+$/.test(extra)) {
-        current.description = `${current.description} ${extra}`.replace(/\s+/g, " ").trim();
-      }
     }
   }
 
