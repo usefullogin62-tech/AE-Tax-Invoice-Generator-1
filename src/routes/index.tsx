@@ -191,10 +191,15 @@ function Index() {
           parsedInvoices.push(invoiceFromWorkOrder(parsed));
         } catch (err) {
           console.error(err);
+          const msg = err instanceof Error ? err.message : String(err);
+          allWarnings.push(`${file.name}: ${msg}`);
           toast.error(
-            `Could not read "${file.name}" — make sure it's a text-based MSEDCL work order.`,
+            `Could not read "${file.name}" (${msg}) — make sure it's a text-based MSEDCL work order.`,
           );
         }
+      }
+      if (allWarnings.length || parsedInvoices.length) {
+        setWarnings(allWarnings);
       }
       if (parsedInvoices.length) {
         setInvoices((cur) => {
@@ -205,7 +210,6 @@ function Index() {
           return merged;
         });
         setActiveIndex(invoices.length); // jump to first newly added
-        setWarnings(allWarnings);
         toast.success(
           parsedInvoices.length === 1
             ? `Parsed ${parsedInvoices[0]!.materials.length} material and ${parsedInvoices[0]!.services.length} service line items.`
