@@ -18,66 +18,76 @@ interface Row {
 
 function bodyRows(inv: Invoice): Row[] {
   const rows: Row[] = [];
-  rows.push({
-    sr: "Material Supplied by Agency",
-    desc: "",
-    unit: "",
-    qty: "",
-    rate: "",
-    amount: "",
-  });
-  inv.materials.forEach((m, i) =>
+  if (inv.materials.length > 0) {
     rows.push({
-      sr: i + 1,
-      desc: m.description,
-      unit: m.unit,
-      qty: m.qty,
-      rate: m.rate,
-      amount: m.qty * m.rate,
-    }),
-  );
-  rows.push({
-    sr: `Transportation Charges @ ${inv.transportPct}%`,
-    desc: "",
-    unit: "",
-    qty: "",
-    rate: "",
-    amount: inv.transportAmount,
-  });
-  rows.push({
-    sr: `Insurance Charges @ ${inv.insurancePct}%`,
-    desc: "",
-    unit: "",
-    qty: "",
-    rate: "",
-    amount: inv.insuranceAmount,
-  });
-  rows.push({
-    sr: "Services Supplied by Agency",
-    desc: "",
-    unit: "",
-    qty: "",
-    rate: "",
-    amount: "",
-  });
-  inv.services.forEach((s, i) =>
+      sr: "Material Supplied by Agency",
+      desc: "",
+      unit: "",
+      qty: "",
+      rate: "",
+      amount: "",
+    });
+    inv.materials.forEach((m, i) =>
+      rows.push({
+        sr: i + 1,
+        desc: m.description,
+        unit: m.unit,
+        qty: m.qty,
+        rate: m.rate,
+        amount: m.qty * m.rate,
+      }),
+    );
+  }
+  if (inv.transportPct !== 0 || inv.transportAmount !== 0) {
     rows.push({
-      sr: i + 1,
-      desc: s.description,
-      unit: s.unit,
-      qty: s.qty,
-      rate: s.rate,
-      amount: s.qty * s.rate,
-    }),
-  );
-  rows.push({
-    sr: `Rate quoted by Agency ${Math.abs(inv.ratePct)}% ${inv.ratePct < 0 ? "Below" : "Above"}`,
-    desc: "",
-    unit: "",
-    qty: "",
-    rate: inv.ratePct,
-    amount: inv.rateAmount,
-  });
+      sr: `Transportation Charges @ ${inv.transportPct}%`,
+      desc: "",
+      unit: "",
+      qty: "",
+      rate: "",
+      amount: inv.transportAmount,
+    });
+  }
+  if (inv.insurancePct !== 0 || inv.insuranceAmount !== 0) {
+    rows.push({
+      sr: `Insurance Charges @ ${inv.insurancePct}%`,
+      desc: "",
+      unit: "",
+      qty: "",
+      rate: "",
+      amount: inv.insuranceAmount,
+    });
+  }
+  if (inv.services.length > 0) {
+    rows.push({
+      sr: "Services Supplied by Agency",
+      desc: "",
+      unit: "",
+      qty: "",
+      rate: "",
+      amount: "",
+    });
+    inv.services.forEach((s, i) =>
+      rows.push({
+        sr: i + 1,
+        desc: s.description,
+        unit: s.unit,
+        qty: s.qty,
+        rate: s.rate,
+        amount: s.qty * s.rate,
+      }),
+    );
+  }
+  if (inv.services.length > 0 || inv.ratePct !== 0 || inv.rateAmount !== 0) {
+    rows.push({
+      sr: `Rate quoted by Agency ${Math.abs(inv.ratePct)}% ${inv.ratePct < 0 ? "Below" : "Above"}`,
+      desc: "",
+      unit: "",
+      qty: "",
+      rate: inv.ratePct,
+      amount: inv.rateAmount,
+    });
+  }
   return rows;
 }
 

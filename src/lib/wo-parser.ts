@@ -64,16 +64,14 @@ const num = (s: string) => {
 };
 
 const JUNK_CONTINUATION =
-  /^(page\s+\d|work\s+order\s+no|material\s+supplied|services?\s+supplied|terms\s+and\s+conditions|total\s+(erp\s+)?amount|sr\.?\s*(no|no\.|number)?\b|executive\s+engineer|maharashtra\s+state)/i;
+  /^(page\s+\d|work\s+order\s+no|material\s+supplied|services?\s+supplied|terms\s+and\s+conditions|total\s+(erp\s+)?amount|sr\.?\s*(no|no\.|number)?\b|description\s+of\s+(activity|material|service)|abv\/below|unit\s+price|executive\s+engineer|maharashtra\s+state)/i;
 
 /** Serial | description | location | unit | qty | rate | amount */
 const ROW_RE =
   /^(\d{1,3})\s+(.+?)\s+(\d{3,8}\s*\|\s*\d+\s*\|\s*[\w-]+)\s+([A-Za-z][A-Za-z0-9./]{0,5})\s+(-?[\d,]+(?:\.\d+)?)\s+(-?[\d,]+(?:\.\d+)?)\s+(-?[\d,]+(?:\.\d+)?)\s*$/;
 
-/** Fallback for work-order layouts (e.g. substation PM work orders) whose
- * Location column has no "code | code | name" delimiter — it's free text
- * glued onto the description instead, so this only captures Sr/Unit/Qty/
- * Rate/Amount and leaves description+location combined. */
+/** Fallback for work-order layouts (e.g. substation PM or DTRR empanelment work
+ * orders) whose Location column is absent or has no "code | code | name" delimiter. */
 const SIMPLE_ROW_RE =
   /^(\d{1,3})\s+(.+?)\s+([A-Za-z][A-Za-z0-9./]{0,5})\s+(-?[\d,]+(?:\.\d+)?)\s+(-?[\d,]+(?:\.\d+)?)\s+(-?[\d,]+(?:\.\d+)?)\s*$/;
 
@@ -150,11 +148,19 @@ function descriptionFromChunks(chunks: PdfChunk[], boundaryX: number): string {
     .trim();
 }
 
-function locationBoundaryX(line: Line, locationText: string): number {
+function rowBoundaryX(line: Line, locationText: string, unitText: string): number {
   const first = locationText.trim().split(/\s+/)[0] ?? "";
-  const hit = first ? line.chunks.find((c) => c.str.includes(first.slice(0, 8))) : undefined;
-  if (hit) return hit.x;
-  // Fallback: assume the location column starts after 45% of the line width.
+  if (first) {
+    const hit = line.chunks.find((c) => c.str.includes(first.slice(0, 8)));
+    if (hit) return hit.x;
+  }
+  const unit = unitText.trim();
+  if (unit) {
+    // Search from the right so a unit-like token inside the description isn't matched.
+    const unitHit = [...line.chunks].reverse().find((c) => c.str.trim() === unit);
+    if (unitHit) return unitHit.x;
+  }
+  // Fallback: assume the next column starts after 45% of the line width.
   const xs = line.chunks.map((c) => c.x);
   return Math.min(...xs) + (Math.max(...xs) - Math.min(...xs)) * 0.45;
 }
@@ -172,10 +178,18 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
   const workOrderNo =
     pick(/Work Order No\s*:\s*(\d+)/i) || pick(/WO\s*\/\s*(\d{6,})/i) || pick(/\bWO\/(\d{6,})/i);
   const workOrderDate = pick(/\bDate\s*:\s*(\d{1,2}[-/][\w]{2,3}[-/]\d{2,4})/i);
-  const loeNo = pick(/Award No\.?\s*([\w/-]+)/i);
-  const loeDate = pick(/Award No\.?\s*[\w/-]+\s*Dt\.?\s*(\d{1,2}[-/][\w]{2,3}[-/]\d{2,4})/i);
+  const loeNo = pick(
+    /(?:Award|Letter\s+of\s+Empanelment|Empanelment|LOE)\s*No\.?\s*[:-]?\s*([\w/-]+)/i,
+  );
+  const loeDate = pick(
+    /(?:Award|Letter\s+of\s+Empanelment|Empanelment|LOE)\s*No\.?\s*[\w/-]+\s*(?:Dt\.?|Date)\s*[:-]?\s*(\d{1,2}[-/][\w]{2,3}[-/]\d{2,4})/i,
+  );
   const moNos = Array.from(fullText.matchAll(/'(\d{9,})'/g)).map((m) => m[1] ?? "");
   const subDivisionRaw = pick(/in\s+([A-Za-z0-9 .&-]+?)\s*O&M\s*S\/DN/i);
+  const sectionField = pick(/Section\s*Name\s*:\s*(.+?)(?=\s+Sub\s*division\s*:|$)/im);
+  const subDivisionField = pick(
+    /Sub\s*division\s*:\s*(.+?)(?=\s+(?:Section|Capacity|Voltage|Phase|$))/im,
+  );
   const division = pick(/([A-Z][A-Z .&-]+)\s+DIVISION/);
   const vendorName = pick(/To,\s*\n?([^\n(]+)/) || pick(/^([A-Za-z][\w .&-]+)\s*\(\d+\)/m);
 
@@ -195,6 +209,7 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
   let pendingNumber: number | null = null;
   let pendingRateAmount: number | null = null;
   let pendingRateSign = 1;
+  let awaitingRateNumbers = false;
 
   const finish = () => {
     current = null;
@@ -204,12 +219,12 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
   for (const line of lines) {
     const t = line.text;
 
-    if (/Material\s+Supplied\s+by\s+Agency/i.test(t)) {
+    if (/Materials?\s+Supplied\s+by\s+(?:Empanelled\s+)?Agency/i.test(t)) {
       finish();
       bucket = materials;
       continue;
     }
-    if (/Services?\s+Supplied\s+by\s+Agency/i.test(t)) {
+    if (/Services?\s+Supplied\s+by\s+(?:Empanelled\s+)?Agency/i.test(t)) {
       finish();
       bucket = services;
       continue;
@@ -217,6 +232,7 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
     if (/Total\s+(ERP\s+)?Amount\s*\(Rs/i.test(t) || /TERMS AND CONDITIONS/i.test(t)) {
       finish();
       bucket = null;
+      awaitingRateNumbers = false;
       continue;
     }
 
@@ -240,12 +256,18 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
     }
     // A row's numeric cells sometimes render on a slightly different visual
     // line than its (wrapped) "Rate quoted by Agency ...% Above/Below" label
-    // — e.g. "Below -5.0 -1921.50" appearing just before the label line.
-    // Capture that amount so the label line below can pick it up.
+    // — e.g. "Below -5.0 -1921.50" appearing just before or after the label line.
     const rateNumbers = t.match(/^(Above|Below)\s+(-?[\d,]+\.?\d*)\s+(-?[\d,]+\.\d+)\s*$/i);
     if (rateNumbers) {
-      pendingRateAmount = num(rateNumbers[3] ?? "0");
-      pendingRateSign = /below/i.test(rateNumbers[1] ?? "") ? -1 : 1;
+      const amt = num(rateNumbers[3] ?? "0");
+      const sign = /below/i.test(rateNumbers[1] ?? "") ? -1 : 1;
+      if (awaitingRateNumbers) {
+        rateAmount = sign < 0 ? -Math.abs(amt) : Math.abs(amt);
+        awaitingRateNumbers = false;
+      } else {
+        pendingRateAmount = amt;
+        pendingRateSign = sign;
+      }
       continue;
     }
 
@@ -254,10 +276,18 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
       finish();
       ratePct = num(quoted[1] ?? "0");
       if (pendingRateAmount !== null) {
-        rateAmount = pendingRateSign < 0 ? -Math.abs(pendingRateAmount) : Math.abs(pendingRateAmount);
+        rateAmount =
+          pendingRateSign < 0 ? -Math.abs(pendingRateAmount) : Math.abs(pendingRateAmount);
       } else {
-        const nums = Array.from(t.matchAll(/(-?[\d,]+\.\d+)/g)).map((m) => num(m[1] ?? "0"));
-        rateAmount = nums.length ? (nums[nums.length - 1] ?? 0) : 0;
+        const withoutPct = t.replace(/Rate\s+quoted\s+by\s+Agency\s*-?[\d.]+\s*%/i, "");
+        const nums = Array.from(withoutPct.matchAll(/(-?[\d,]+\.\d+)/g)).map((m) =>
+          num(m[1] ?? "0"),
+        );
+        if (nums.length) {
+          rateAmount = nums[nums.length - 1] ?? 0;
+        } else {
+          awaitingRateNumbers = true;
+        }
       }
       pendingRateAmount = null;
       bucket = null;
@@ -285,7 +315,7 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
         amount: num(amount),
       };
       current = item;
-      boundaryX = locationBoundaryX(line, loc);
+      boundaryX = rowBoundaryX(line, loc, unit);
       bucket.push(item);
       continue;
     }
@@ -309,14 +339,17 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
 
   const totalExclusive = num(pick(/Total Amount \(Rs INR\)\s*([\d,]+\.?\d*)/i) || "0");
   const totalInclusive = num(pick(/Total ERP Amount \(Rs INR\)\s*([\d,]+\.?\d*)/i) || "0");
-  const amountInWords = pick(/Total Amount In words:\s*([\s\S]*?)\(Excluding/i).replace(/\s+/g, " ");
+  const amountInWords = pick(/Total Amount In words:\s*([\s\S]*?)\(Excluding/i).replace(
+    /\s+/g,
+    " ",
+  );
 
   if (!materials.length && !services.length) {
     warnings.push("No line items were detected. The PDF may be scanned rather than text-based.");
   }
   if (!totalInclusive) warnings.push("Total ERP (inclusive) amount not found in the work order.");
 
-  const subDivision = subDivisionRaw ? `${subDivisionRaw} O&M Sub Division` : "";
+  const subDivision = subDivisionRaw ? `${subDivisionRaw} O&M Sub Division` : subDivisionField;
 
   return {
     workOrderNo,
@@ -324,7 +357,7 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
     loeNo,
     loeDate,
     moNos,
-    section: subDivisionRaw,
+    section: subDivisionRaw || sectionField,
     subDivision,
     division,
     vendorName,
