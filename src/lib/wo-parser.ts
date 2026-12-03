@@ -454,8 +454,9 @@ export async function extractPdfChunks(data: ArrayBuffer): Promise<PdfChunk[][]>
   const workerSrc = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
   pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
 
-  const doc = await pdfjs.getDocument({ data: new Uint8Array(data) }).promise;
+  const loadingTask = pdfjs.getDocument({ data: new Uint8Array(data) });
   try {
+    const doc = await loadingTask.promise;
     const pages: PdfChunk[][] = [];
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i);
@@ -473,6 +474,6 @@ export async function extractPdfChunks(data: ArrayBuffer): Promise<PdfChunk[][]>
     }
     return pages;
   } finally {
-    await doc.destroy();
+    await loadingTask.destroy();
   }
 }
