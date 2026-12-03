@@ -122,7 +122,7 @@ export function groupLines(chunks: PdfChunk[], page: number): Line[] {
   const lines: Line[] = [];
   for (const c of sorted) {
     const last = lines[lines.length - 1];
-    if (last && Math.abs(last.y - c.y) <= 3) {
+    if (last && Math.abs(last.y - c.y) <= 4) {
       last.chunks.push(c);
     } else {
       lines.push({ text: "", chunks: [c], y: c.y, page });
@@ -198,6 +198,9 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
   const services: WoLineItem[] = [];
   let bucket: WoLineItem[] | null = null;
   let current: WoLineItem | null = null;
+  let pendingItem: WoLineItem | null = null;
+  let pendingSr: number | null = null;
+  let sawTableHeader = false;
   let boundaryX = Number.POSITIVE_INFINITY;
 
   let transportPct = 0;
@@ -211,22 +214,34 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
   let pendingRateSign = 1;
   let awaitingRateNumbers = false;
 
+  const TAIL_NUMS_RE =
+    /^(?:(.+?)\s+)?([A-Za-z][A-Za-z0-9./]{0,5})\s+(-?[\d,]+(?:\.\d+)?)\s+(-?[\d,]+(?:\.\d+)?)\s+(-?[\d,]+(?:\.\d+)?)\s*$/;
+
   const finish = () => {
     current = null;
+    pendingItem = null;
+    pendingSr = null;
     boundaryX = Number.POSITIVE_INFINITY;
   };
 
   for (const line of lines) {
     const t = line.text;
 
-    if (/Materials?\s+Supplied\s+by\s+(?:Empanelled\s+)?Agency/i.test(t)) {
+    if (/Materials?\s+Supplied\s+by\b/i.test(t)) {
       finish();
       bucket = materials;
       continue;
     }
-    if (/Services?\s+Supplied\s+by\s+(?:Empanelled\s+)?Agency/i.test(t)) {
+    if (/Services?\s+Supplied\s+by\b/i.test(t)) {
       finish();
       bucket = services;
+      continue;
+    }
+    if (
+      /^Sr\.?\s*No\.?\b.*Description/i.test(t) ||
+      /Description\s+of\s+(Activity|Material)/i.test(t)
+    ) {
+      sawTableHeader = true;
       continue;
     }
     if (/Total\s+(ERP\s+)?Amount\s*\(Rs/i.test(t) || /TERMS AND CONDITIONS/i.test(t)) {
@@ -299,10 +314,14 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
       continue;
     }
 
-    if (!bucket) continue;
+    const activeBucket = bucket ?? (sawTableHeader ? services : null);
+    if (!activeBucket) continue;
 
-    const row = matchRow(t);
+    const candidateText = pendingSr !== null ? `${pendingSr} ${t}` : t;
+    const row = matchRow(candidateText);
     if (row) {
+      pendingSr = null;
+      pendingItem = null;
       const { sr, desc, loc, unit, qty, rate, amount } = row;
       const item: WoLineItem = {
         id: crypto.randomUUID(),
@@ -316,7 +335,55 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
       };
       current = item;
       boundaryX = rowBoundaryX(line, loc, unit);
-      bucket.push(item);
+      activeBucket.push(item);
+      continue;
+    }
+
+    // Complete a split row whose Unit/Qty/Rate/Amount rendered on a lower y-line.
+    if (pendingItem) {
+      const tail = t.match(TAIL_NUMS_RE);
+      if (tail) {
+        const extraDesc = (tail[1] ?? "").trim();
+        if (extraDesc && !JUNK_CONTINUATION.test(extraDesc)) {
+          pendingItem.description = `${pendingItem.description} ${extraDesc}`
+            .replace(/\s+/g, " ")
+            .trim();
+        }
+        pendingItem.unit = tail[2] ?? "";
+        pendingItem.qty = num(tail[3] ?? "0");
+        pendingItem.rate = num(tail[4] ?? "0");
+        pendingItem.amount = num(tail[5] ?? "0");
+        current = pendingItem;
+        boundaryX = rowBoundaryX(line, "", pendingItem.unit);
+        activeBucket.push(pendingItem);
+        pendingItem = null;
+        continue;
+      }
+      if (!JUNK_CONTINUATION.test(t) && !/^\d+$/.test(t)) {
+        pendingItem.description = `${pendingItem.description} ${t}`.replace(/\s+/g, " ").trim();
+      }
+      continue;
+    }
+
+    // Start of a split row: standalone serial or "SrNo Description..." without trailing numbers.
+    if (/^\d{1,3}$/.test(t)) {
+      pendingSr = Number(t);
+      continue;
+    }
+    const splitStart = t.match(/^(\d{1,3})\s+(.+)$/);
+    if (splitStart && !JUNK_CONTINUATION.test(t)) {
+      pendingSr = null;
+      current = null;
+      pendingItem = {
+        id: crypto.randomUUID(),
+        srNo: Number(splitStart[1] ?? "0"),
+        description: (splitStart[2] ?? "").replace(/\s+/g, " ").trim(),
+        location: "",
+        unit: "",
+        qty: 0,
+        rate: 0,
+        amount: 0,
+      };
       continue;
     }
 
@@ -345,7 +412,11 @@ export function parseWorkOrder(pages: PdfChunk[][]): ParsedWorkOrder {
   );
 
   if (!materials.length && !services.length) {
-    warnings.push("No line items were detected. The PDF may be scanned rather than text-based.");
+    warnings.push(
+      lines.length === 0
+        ? "No selectable text found in PDF — this file is scanned/image-based rather than text-based."
+        : `No line items were detected (${lines.length} text lines extracted).`,
+    );
   }
   if (!totalInclusive) warnings.push("Total ERP (inclusive) amount not found in the work order.");
 
